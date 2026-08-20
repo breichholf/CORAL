@@ -25,15 +25,16 @@ relative, and is in fact the more accurate of the two (integer sums are
 exact in ``float64`` below 2**53). The backend that produced a feature
 array is recorded in its ``.zattrs`` as ``compute_backend``.
 
-CuPy is optional and imported softly: any CuPy provides it, whether from
-the ``gpu-cu12`` / ``gpu-cu13`` extras or already present in the
-environment (e.g. a RAPIDS stack).
+CuPy is optional and imported **lazily** via
+:mod:`coral.utils.gpu` — any CuPy provides it, whether from the
+``gpu-cu12`` / ``gpu-cu13`` extras or already present in the environment
+(e.g. a RAPIDS stack). Nothing here imports CuPy unless a GPU is asked
+for, so a CPU run of this module costs nothing.
 """
 
 from __future__ import annotations
 
-import re
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from typing import Any, ClassVar
 
 import numpy as np
@@ -41,26 +42,9 @@ import numpy as np
 from coral.dtypes import scaling_factor
 from coral.features import register
 from coral.features.base import CoralEncoder
-
-# Soft import: the CUDA major is fixed by whichever CuPy the environment
-# provides, so never probe for a wheel name or assert a CUDA version.
-try:  # pragma: no cover — only importable where CuPy is installed
-    import cupy as _cp
-except ImportError:  # pragma: no cover — the default, CPU-only install
-    _cp = None
+from coral.utils.gpu import cupy_module, device_context, resolve_backend
 
 _EPS = 1e-6
-
-_CUDA_SPEC = re.compile(r"^cuda(?::(\d+))?$")
-
-_INSTALL_MSG = (
-    "mean_marker's GPU path needs CuPy, which is not installed. Install "
-    "the extra matching this machine's CUDA major — "
-    "`pip install 'coral[gpu-cu12]'` (CUDA 12) or "
-    "`pip install 'coral[gpu-cu13]'` (CUDA 13) — or use an environment "
-    "that already provides CuPy (e.g. a RAPIDS stack). Pass device='cpu' "
-    "to run the NumPy reduction instead."
-)
 
 
 @register("mean_marker")
@@ -126,53 +110,11 @@ class MeanMarkerExtractor(CoralEncoder):
             >>> MeanMarkerExtractor("cpu").default_batch_size
             32
         """
-        self._use_gpu, self._gpu_id = self._parse_device(device)
+        self._use_gpu, self._gpu_id = resolve_backend(device)
         # The GPU path keeps only the raw batch resident (it never
         # materialises the float64 copy), so it affords a bigger batch
         # than the CPU path, where that buffer is what binds.
         self.default_batch_size = 64 if self._use_gpu else 32
-
-    @staticmethod
-    def _parse_device(device: str | None) -> tuple[bool, int | None]:
-        """Resolve a device spec to ``(use_gpu, gpu_index)``.
-
-        Deliberately does **not** call
-        :func:`coral.utils.device.resolve_device`: that imports torch for
-        any non-CPU spec, and mean_marker is CORAL's one torch-free
-        encoder. A ``None`` index means "CuPy's current device".
-
-        Args:
-            device: The device spec (see :meth:`__init__`).
-
-        Returns:
-            ``(use_gpu, gpu_index)``.
-
-        Raises:
-            ImportError: If a CUDA device is requested but CuPy is absent.
-            ValueError: If the spec is unrecognised.
-
-        Example:
-            >>> MeanMarkerExtractor._parse_device(None)
-            (False, None)
-            >>> MeanMarkerExtractor._parse_device("cuda:1")  # doctest: +SKIP
-            (True, 1)
-        """
-        spec = (device or "cpu").strip().lower()
-        if spec in ("cpu", "mps"):
-            return False, None
-        if spec == "auto":
-            return (_cp is not None), None
-        match = _CUDA_SPEC.match(spec)
-        if match is None:
-            msg = (
-                f"mean_marker does not understand device {device!r} "
-                "(expected 'cpu', 'cuda', 'cuda:N', or 'auto')"
-            )
-            raise ValueError(msg)
-        if _cp is None:
-            raise ImportError(_INSTALL_MSG)
-        index = match.group(1)
-        return True, None if index is None else int(index)
 
     @classmethod
     def build(cls, device: str | None = None) -> MeanMarkerExtractor:
@@ -202,9 +144,7 @@ class MeanMarkerExtractor(CoralEncoder):
 
     def _device_ctx(self) -> AbstractContextManager[Any]:
         """Enter the selected GPU; a no-op on NumPy or the current device."""
-        if not self._use_gpu or self._gpu_id is None or _cp is None:
-            return nullcontext()
-        return _cp.cuda.Device(self._gpu_id)
+        return device_context(self._use_gpu, self._gpu_id)
 
     def required_markers(self) -> list[str] | None:
         """Marker-agnostic — uses whatever markers the patches carry."""
@@ -262,8 +202,9 @@ class MeanMarkerExtractor(CoralEncoder):
             1.0
         """
         if self._use_gpu:
+            cupy = cupy_module()
             with self._device_ctx():
-                return _cp.asarray(patches)
+                return cupy.asarray(patches)
         arr = np.asarray(patches)
         return np.true_divide(arr, scaling_factor(arr.dtype), dtype=np.float64)
 
@@ -304,9 +245,10 @@ class MeanMarkerExtractor(CoralEncoder):
             sums = arr.sum(axis=(-1, -2))
             counts = np.count_nonzero(arr, axis=(-1, -2))
             return sums / (_EPS + counts)
+        cupy = cupy_module()
         with self._device_ctx():
-            arr = _cp.asarray(x)
-            sums = arr.sum(axis=(-1, -2), dtype=_cp.float64)
+            arr = cupy.asarray(x)
+            sums = arr.sum(axis=(-1, -2), dtype=cupy.float64)
             sums /= scaling_factor(arr.dtype)
-            counts = _cp.count_nonzero(arr, axis=(-1, -2))
-            return _cp.asnumpy(sums / (_EPS + counts))
+            counts = cupy.count_nonzero(arr, axis=(-1, -2))
+            return cupy.asnumpy(sums / (_EPS + counts))

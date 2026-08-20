@@ -38,8 +38,21 @@ def normalize_uint8(
         >>> normalize_uint8(np.arange(4, dtype="uint16").reshape(2, 2)).max()
         np.uint8(255)
     """
-    lo = float(np.percentile(channel, p_low))
-    hi = float(np.percentile(channel, p_high))
+    # Both bounds in one call: two `np.percentile` calls sort the array
+    # twice. ~1.8x faster — the trick `otsu.SegmenterOtsu._normalize`
+    # already uses. (Its strided subsample is deliberately *not* copied
+    # here: that changes the bounds, and so the rendered pixels.)
+    #
+    # The cast keeps this bit-identical to the two-call form. With a
+    # scalar `q` numpy returns the input's own dtype, but with a list it
+    # always returns float64 — so on a float32 channel the one-call form
+    # would hand back *more* precise bounds than the code it replaces,
+    # and a pixel sitting on a quantisation boundary could shift a level.
+    # Integer channels give float64 either way and are unaffected.
+    bounds = np.percentile(channel, [p_low, p_high])
+    if np.issubdtype(channel.dtype, np.floating):
+        bounds = bounds.astype(channel.dtype, copy=False)
+    lo, hi = (float(v) for v in bounds)
     if hi <= lo:
         return np.zeros(channel.shape, dtype=np.uint8)
     stretched = np.clip((channel.astype(np.float32) - lo) / (hi - lo), 0, 1)

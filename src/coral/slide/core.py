@@ -163,6 +163,11 @@ class CoralSlide:
         self._path = path
         self._store = store
         self._state: SlideState = load_state(path)
+        # Last rasterized tissue mask, keyed by (method, mtime_ns, size)
+        # of tissue.geojson — see _tissue_mask_np.
+        self._tissue_cache: tuple[tuple[str, int, int], np.ndarray] | None = (
+            None
+        )
 
     @classmethod
     def open(cls, path: str | Path) -> CoralSlide:
@@ -452,14 +457,43 @@ class CoralSlide:
         Rasterizes ``tissue/tissue_<method>/tissue.geojson`` (the source
         of truth). ``method=None`` uses
         :func:`~coral.tissue.paths.resolve_tissue_method`.
+
+        The last result is **memoised on the instance**, keyed by the
+        geojson's ``(method, st_mtime_ns, st_size)``. Rasterizing is a
+        full JSON parse, a shapely ``shape()`` per feature, a Python zip
+        over every ring vertex, a Pillow fill and a fresh whole-slide
+        bool array (~65 MB on the tutorial slide) — and there are nine
+        call sites, two of which fire in a single
+        ``generate_patches(viz=True)``. The mtime+size key keeps that
+        safe: a QuPath hand-edit rewrites the file, and ``detect_tissue``
+        writes a new one, so either invalidates the entry. Only the most
+        recent mask is held, so a slide never carries one per method.
         """
         from coral.tissue.mask import read_tissue_geojson_mask
         from coral.tissue.paths import resolve_tissue_method, tissue_dir
 
         resolved = resolve_tissue_method(self._path, method)
         path = tissue_dir(self._path, resolved) / "tissue.geojson"
+        try:
+            info = path.stat()
+            key = (resolved, info.st_mtime_ns, info.st_size)
+        except OSError:
+            # Missing/unreadable — let the reader raise its own error.
+            key = None
+        if key is not None and self._tissue_cache is not None:
+            cached_key, cached_mask = self._tissue_cache
+            if cached_key == key:
+                return cached_mask
         _, height, width = self._store["0"].shape
-        return read_tissue_geojson_mask(path, int(height), int(width))
+        mask = read_tissue_geojson_mask(path, int(height), int(width))
+        if key is not None:
+            # Callers now share one array instead of each getting a fresh
+            # one, so freeze it: no CORAL code writes into a tissue mask
+            # (audited), and a stray write should fail loudly rather than
+            # silently poison every later reader.
+            mask.setflags(write=False)
+            self._tissue_cache = (key, mask)
+        return mask
 
     def write_novel_marker_stats(
         self, stats: dict[str, SlideStat], region_key: str

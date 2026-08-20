@@ -64,7 +64,15 @@ def mask_to_geopandas(mask: np.ndarray) -> gpd.GeoDataFrame:
     # Pad a False border so find_contours also traces boundaries that run
     # along the image edge — a frame-filling (all-True) mask otherwise
     # yields no contour — then shift the coords back by the 1px pad.
-    padded = np.pad(np.asarray(mask, dtype=bool), 1).astype(float)
+    #
+    # Handed over as bool, not float: find_contours does its own
+    # `image.astype(np.float64)` internally and imposes no dtype of its
+    # own, so casting here only bought a second full-size float64 copy
+    # (~288 MB on a 6000^2 mask) that was thrown away immediately. Values
+    # are identical either way — bool -> float64 is 0.0/1.0 by either
+    # route. Checked against scikit-image 0.26; if a future release ever
+    # stops casting, this needs the float back.
+    padded = np.pad(np.asarray(mask, dtype=bool), 1)
     polygons = []
     for contour in measure.find_contours(padded, level=0.5):
         if len(contour) < 4:

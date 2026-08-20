@@ -124,7 +124,16 @@ class CoralDataset:
             )
             box = box * footprint[None]
         if self._scale:
-            box = box.astype(np.float32) / scaling_factor(box.dtype)
+            # One pass, not two: `astype(f32) / s` builds a full-size
+            # float32 temporary and then divides it into a second. Exact
+            # widening followed by the same correctly-rounded divide, so
+            # the values are bit-identical. (Same fix as
+            # `MeanMarkerExtractor.transform`, but this branch is the
+            # per-patch path for *every* model encoder — `scale` is True
+            # by default on `CoralEncoder`.)
+            box = np.true_divide(
+                box, scaling_factor(box.dtype), dtype=np.float32
+            )
         return box, self._coords[index]
 
     def _read_box(
@@ -168,9 +177,16 @@ class CoralDataset:
         height: int,
         width: int,
     ) -> np.ndarray:
-        """``(size, size)`` instance-label box at ``(x, y)``, 0-padded."""
+        """``(size, size)`` instance-label box at ``(x, y)``, 0-padded.
+
+        Allocated at the mask's own dtype rather than a fixed ``int64``:
+        the stored cell mask is ``int32``, and the box is only ever
+        compared against a cell id, so the wider dtype doubled the
+        allocation — once per patch, ~150k times on a whole-slide cell
+        run — and bought nothing.
+        """
         size = self._patch_size
-        out = np.zeros((size, size), dtype=np.int64)
+        out = np.zeros((size, size), dtype=mask.dtype)
         x0, y0 = max(0, x), max(0, y)
         x1, y1 = min(width, x + size), min(height, y + size)
         if x1 > x0 and y1 > y0:

@@ -91,10 +91,12 @@ def extract(
         help="Patch-set slug to extract, e.g. 0.5mpp_256px. Default: every "
         "set present on each store.",
     ),
-    batch_size: int = typer.Option(
-        16,
+    batch_size: int | None = typer.Option(
+        None,
         "--batch-size",
-        help="Patches encoded per forward pass. Default: 16. ",
+        help="Patches encoded per forward pass. Default: the extractor's "
+        "own (16 for the model encoders; higher for mean_marker, which "
+        "holds no model). ",
     ),
     num_workers: int = typer.Option(
         4,
@@ -152,7 +154,8 @@ def extract(
         job_dir: Ingest job directory of ``.zarr`` stores.
         extractor: Registered extractor name (see ``coral extract --help``).
         patches: Optional patch-set slug; default every set on each store.
-        batch_size: Patches encoded per forward pass.
+        batch_size: Patches encoded per forward pass; ``None`` takes
+            the extractor's ``default_batch_size``.
         num_workers: Loader subprocesses reading patches ahead of the
             forward pass (0 reads inline).
         subset: Optional YAML selecting a marker subset (``channels`` only);
@@ -178,7 +181,7 @@ def extract(
 
     setup_logging()
 
-    if batch_size < 1:
+    if batch_size is not None and batch_size < 1:
         raise typer.BadParameter("--batch-size must be >= 1")
 
     if num_workers < 0:
@@ -255,7 +258,10 @@ def extract(
     logger.info(
         "  Subset:    %s", subset if subset is not None else "all markers"
     )
-    logger.info("  Batch size:    %d", batch_size)
+    logger.info(
+        "  Batch size:    %s",
+        batch_size if batch_size is not None else "extractor default",
+    )
     logger.info("  Workers:    %d", num_workers)
     logger.info("  Device:    %s", device)
 
@@ -268,7 +274,15 @@ def extract(
         # Build the extractor once before [1/N] so Hub download / weight
         # load is not charged to the first image's progress bar.
         logger.info("Loading extractor %s (device=%s)...", extractor, device)
-        extractor_obj = extractor_cls.build(device=device)
+        # Only hand the encoder a device when the user named one. Every
+        # model encoder falls back to `resolve_device()` internally, so
+        # this is a no-op for them — but it keeps mean_marker's opt-in
+        # CuPy path off by default on a machine that merely happens to
+        # have CuPy installed, so stored features stay reproducible
+        # unless a GPU was actually requested.
+        extractor_obj = extractor_cls.build(
+            device=device if spec is not None else None
+        )
         logger.info("Extractor ready.")
         patch_counts: list[int] = []
 

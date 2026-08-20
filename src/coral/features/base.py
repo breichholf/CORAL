@@ -34,8 +34,9 @@ class CoralEncoder(ABC):
     key), ``embed_dim`` (CLS width), ``precision`` (compute dtype for
     autocast, a **string** so this module stays torch-free), ``scale`` (does
     the patcher pre-scale to ``float32 [0, 1]``? ``False`` for mean_marker,
-    which scales raw pixels in its own ``float64`` reduction), and
-    ``output_schema``.
+    which scales raw pixels in its own ``float64`` reduction),
+    ``default_batch_size`` (patches per encode call when the caller names
+    none), and ``output_schema``.
 
     Note: ``precision`` is the model's compute dtype; it is **independent**
     of the patch ``scale`` (the dtype-scaling divisor is set by the image
@@ -68,6 +69,10 @@ class CoralEncoder(ABC):
     # Does the patcher pre-scale patches to float32 [0, 1]? mean_marker sets
     # False (it divides raw pixels in its own float64 reduction).
     scale: ClassVar[bool] = True
+    # Patches per encode call when the caller names no `batch_size`. 16 is
+    # sized for the model encoders (weights + activations share the GPU);
+    # mean_marker, which holds no model, raises it per instance.
+    default_batch_size: ClassVar[int] = 16
     # Can this encoder z-score novel markers from data-driven stats computed
     # by the prepare pass? Only KRONOS2 sets True; the CLI gates
     # the ``--additional-markers`` prepare phase on it.

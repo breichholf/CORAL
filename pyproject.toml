@@ -155,6 +155,21 @@ kronos1 = [
     "huggingface-hub>=0.34",
     "setuptools>=70",
 ]
+# Optional CuPy GPU reduction for `mean_marker` (`--device cuda`). Torch-free,
+# so it is independent of the kronos1/kronos2 cu124 torch pins and coexists
+# with them. Not needed at all when the environment already provides CuPy —
+# e.g. a RAPIDS / rapids_singlecell stack — because the import is a plain
+# `import cupy`.
+#
+# The CUDA major is fixed by the DISTRIBUTION NAME, not by a version
+# specifier: `cupy-cuda12x` and `cupy-cuda13x` are separate PyPI projects, so
+# neither can resolve to the other's CUDA runtime. Pick the one matching the
+# CUDA major on the target machine — on a GPU architecture newer than the
+# CUDA 12 toolkit knows about, the cu12 build falls back to PTX JIT while the
+# cu13 build ships native cubins. No version floor: the calls used (asarray,
+# sum, count_nonzero, asnumpy) are long-standing CuPy API.
+gpu-cu12 = ["cupy-cuda12x"]
+gpu-cu13 = ["cupy-cuda13x"]
 
 [build-system]
 requires = ["hatchling"]

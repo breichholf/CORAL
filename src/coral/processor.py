@@ -161,7 +161,7 @@ class CoralProcessor:
         *,
         subset: Any = None,  # noqa: ANN401 — a subset YAML path, or None
         channels: Any = None,  # noqa: ANN401
-        batch_size: int = 16,
+        batch_size: int | None = None,
         suffix: str | None = None,
     ) -> CohortResult:
         """Encode one patch-set ``config`` across the cohort (locked loop).
@@ -177,7 +177,8 @@ class CoralProcessor:
                 variant (``markers_<stem>``). ``None`` = all kept markers
                 (``markers_all``).
             channels: Pre-built marker ``Selection``; requires ``suffix``.
-            batch_size: Patches encoded per forward pass.
+            batch_size: Patches encoded per forward pass. ``None``
+                (default) takes the encoder's ``default_batch_size``.
             suffix: Explicit variant-folder name, overriding ``subset``.
 
         Returns:

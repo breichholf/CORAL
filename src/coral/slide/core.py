@@ -2145,7 +2145,7 @@ class CoralSlide:
         *,
         subset: Any = None,  # noqa: ANN401 — a subset YAML path, or None
         channels: Any = None,  # noqa: ANN401 — a Selection, or None for all
-        batch_size: int = 16,
+        batch_size: int | None = None,
         suffix: str | None = None,
         num_workers: int = 0,
     ) -> np.ndarray:
@@ -2176,14 +2176,21 @@ class CoralSlide:
             channels: A pre-built channel ``Selection``, for callers with
                 no YAML on disk. Requires ``suffix`` (there is no filename
                 to name the variant with) and excludes ``subset``.
-            batch_size: Patches per encode call.
+            batch_size: Patches per encode call. ``None`` (default)
+                takes the encoder's ``default_batch_size`` — 16 for the
+                model encoders, higher for mean_marker, which holds no
+                model and so is not competing with weights for memory.
             suffix: Variant-folder name nested under the encoder,
                 overriding the name derived from ``subset``.
             num_workers: Loader subprocesses reading patches ahead of the
                 forward pass. ``0`` (default) reads inline, so the GPU
                 idles during reads; raising it overlaps the two. Gains
                 plateau quickly — the ceiling is read bandwidth, not
-                core count.
+                core count. **Ignored without torch**: the loader is a
+                torch ``DataLoader``, and the torch-free fallback (a
+                plain loop — see ``_patch_batches``) has no worker
+                concept. That is the mean_marker-only install, and a
+                CuPy-without-torch environment such as a RAPIDS stack.
 
         Returns:
             ``(n_patches, n_markers)`` feature array.
@@ -2221,6 +2228,8 @@ class CoralSlide:
             ...     out.shape
             (1, 2)
         """
+        if batch_size is None:
+            batch_size = getattr(extractor, "default_batch_size", 16)
         base_mpp = self._mpp()
         resolved_mpp = self._resolve_patch_mpp(config.target_mpp, base_mpp)
         slug = config.resolved_slug(resolved_mpp)

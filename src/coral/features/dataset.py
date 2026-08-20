@@ -8,8 +8,11 @@ divisor is set by the *image* dtype, never the encoder).
 
 It deliberately does **not** subclass ``torch.utils.data.Dataset``, so it
 imports without the model extras; a torch ``DataLoader`` still wraps it (it
-only needs ``__len__`` + ``__getitem__``). The zarr arrays are opened
-per-call so the dataset survives ``DataLoader`` worker processes.
+only needs ``__len__`` + ``__getitem__``). The zarr arrays are opened once
+**per process** and memoised, keyed by pid: opening them costs a ``.zarray``
+JSON parse plus a stat, which is pure overhead when it repeats once per
+patch (10^5-10^6 times a slide in cell mode), while the pid key still gives
+each ``DataLoader`` worker its own handles rather than a forked one.
 
 Mirrors TRIDENT's ``WSIPatcherDataset`` (read in ``__getitem__``), but CORAL
 does only the I/O-bound lazy read + the data-driven scale here; the
@@ -18,6 +21,7 @@ per-encoder GPU transform runs in the encoder's ``forward`` (matrix doc).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -69,28 +73,52 @@ class CoralDataset:
         scale: bool = True,
         cell_ids: np.ndarray | None = None,
     ) -> None:
-        """Store read params; zarr opens lazily per :meth:`__getitem__`."""
+        """Store read params; zarr opens lazily, once per process."""
         self._path = Path(slide_path)
         self._coords = np.asarray(coords)
         self._patch_size = int(patch_size)
         self._idxs = np.asarray(idxs)
         self._scale = scale
         self._cell_ids = None if cell_ids is None else np.asarray(cell_ids)
+        # Handle memo, keyed by pid — see the module docstring.
+        self._cache_pid: int | None = None
+        self._store0: Any = None
+        self._mask: Any = None
 
     def __len__(self) -> int:
         """Number of patches."""
         return len(self._coords)
 
+    def _arrays(self) -> tuple[Any, Any]:
+        """The level-0 (and cell-mask) handles, opened once per process.
+
+        Re-opens whenever the pid changes, so a ``DataLoader`` worker
+        never reuses a handle it inherited across the fork.
+
+        Returns:
+            ``(level0, cell_mask)``; ``cell_mask`` is ``None`` for a grid
+            patch set.
+        """
+        pid = os.getpid()
+        if self._cache_pid != pid:
+            self._store0 = zarr.open_array(str(self._path / "0"), mode="r")
+            self._mask = (
+                zarr.open_array(
+                    str(self._path / "cells" / "cell_mask"), mode="r"
+                )
+                if self._cell_ids is not None
+                else None
+            )
+            self._cache_pid = pid
+        return self._store0, self._mask
+
     def __getitem__(self, index: int) -> tuple[np.ndarray, np.ndarray]:
         """Read patch ``index`` → ``(patch, coord)`` (scaled iff ``scale``)."""
-        store0 = zarr.open_array(str(self._path / "0"), mode="r")
+        store0, mask = self._arrays()
         _, height, width = store0.shape
         x, y = int(self._coords[index][0]), int(self._coords[index][1])
         box = self._read_box(store0, x, y, height, width)
-        if self._cell_ids is not None:
-            mask = zarr.open_array(
-                str(self._path / "cells" / "cell_mask"), mode="r"
-            )
+        if mask is not None:
             footprint = self._read_mask_box(mask, x, y, height, width) == int(
                 self._cell_ids[index]
             )

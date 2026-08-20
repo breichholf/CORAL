@@ -142,7 +142,7 @@ coral --help
 ```
 
 #### Optional extras
-The base install ships the mean_marker encoder only. Foundation-model encoders and Cellpose are opt-in extras because they pull in heavy, version-pinned ML stacks. Available extras: `cells` (Cellpose segmentation), `kronos2`, `kronos1`, `uni`, `dinov2`, `eva`, `camae`.
+The base install ships the mean_marker encoder only. Foundation-model encoders and Cellpose are opt-in extras because they pull in heavy, version-pinned ML stacks. Available extras: `cells` (Cellpose segmentation), `kronos2`, `kronos1`, `uni`, `dinov2`, `eva`, `camae`, plus `gpu-cu12` / `gpu-cu13` (CuPy, for the mean_marker GPU reduction).
 
 ```bash
 # uv
@@ -153,6 +153,15 @@ uv sync --extra kronos2
 pip install -e ".[cells]"
 pip install -e ".[kronos2]"
 ```
+
+**GPU mean_marker (optional).** `mean_marker` can run its per-marker reduction on the GPU via [CuPy](https://cupy.dev). CuPy is torch-free, so this extra is independent of the pinned torch stacks above and coexists with them. Pick the extra matching the CUDA major on the machine — they are separate wheels and neither can resolve to the other's CUDA runtime:
+
+```bash
+uv sync --extra gpu-cu12     # CUDA 12
+uv sync --extra gpu-cu13     # CUDA 13
+```
+
+If the environment already provides CuPy (e.g. a RAPIDS / `rapids_singlecell` stack), no extra is needed — CORAL picks up whichever CuPy is importable.
 
 ## Running CORAL
 
@@ -199,6 +208,9 @@ uv run coral extract --job-dir ./processed --device cuda:1    # a specific GPU
 uv run coral extract --job-dir ./processed --device mps       # Apple Silicon
 ```
 If something isn't supported on the selected device, CORAL falls back to CPU automatically.
+
+> [!Note]
+> **`mean_marker` on the GPU is opt-in.** It uses CuPy only when a device is named explicitly (`--device cuda`, `--gpu 0`, or `MeanMarkerExtractor(device="cuda")` in a notebook) *and* CuPy is importable; otherwise it runs the NumPy reduction. The GPU reduction sums raw pixels into a `float64` accumulator and scales once, rather than scaling every pixel first, so its results differ from the NumPy path by ~1e-16 relative (they agree exactly in `float32`, which is what downstream analysis consumes). Whichever backend ran is recorded in the feature array's `.zattrs` as `compute_backend`.
 
 > [!Note]
 > `--gpu N` is shorthand for `--device cuda:N` — `--gpu 0` and `--device cuda:0` do exactly the same thing. Pass one or the other, not both.
